@@ -1,0 +1,50 @@
+# 시뮬레이션(backend:=sim)용 기체 4대. 바닥에 한 줄로 놓인 상태에서 시작한다.
+fileversion: 3
+
+robots:
+  cf1:
+    enabled: true
+    uri: "radio://0/80/2M/E7E7E7E7E1"
+    initial_position: [-1.3, 0.9, 0.0]
+    type: cf21_sim
+  cf2:
+    enabled: true
+    uri: "radio://0/80/2M/E7E7E7E7E2"
+    initial_position: [-1.3, 0.3, 0.0]
+    type: cf21_sim
+  cf3:
+    enabled: true
+    uri: "radio://0/80/2M/E7E7E7E7E5"
+    initial_position: [-1.3, -0.3, 0.0]
+    type: cf21_sim
+  cf4:
+    enabled: true
+    uri: "radio://0/80/2M/E7E7E7E7E7"
+    initial_position: [-1.3, -0.9, 0.0]
+    type: cf21_sim
+
+robot_types:
+  cf21_sim:
+    motion_capture:
+      enabled: false
+      tracking: vendor
+    big_quad: false
+    battery:
+      voltage_warning: 3.8
+      voltage_critical: 3.7
+
+all:
+  reference_frame: world
+  firmware_params:
+    commander:
+      enHighLevel: 1
+    stabilizer:
+      estimator: 2
+      controller: 1
+  firmware_logging:
+    enabled: true
+    default_topics:
+      pose:
+        frequency: 100
+      status:
+        frequency: 1

@@ -1,0 +1,93 @@
+# 편대 비행 설정. 좌표는 모두 Qualisys world 기준, 단위 m.
+# 현장에서 주로 고칠 곳: route(start/goal/height), bounds, obstacles.names
+# start/goal은 파일을 고치지 않고 실행 인자로도 바꿀 수 있다:  start:=-1.2,0 goal:=1.2,0.3
+
+frame: world
+mode: mission            # mission: 스타트→골 편대비행 / hover: 이륙 후 start 지점에서 편대 자세만 유지
+state_source: poses      # poses: 모캡 /poses (실기체) / tf: 시뮬레이션 / pose: 기체 추정값 /cfN/pose
+
+route:
+  start: [-1.0, 0.0]     # 편대 중심의 스타트 지점 [x, y]
+  goal: [1.0, 0.0]       # 편대 중심의 골 지점 [x, y]
+  height: 1.0            # 비행 높이 (이륙 높이와 같다)
+  cruise_speed: 0.3      # 편대 이동 속도 [m/s]
+  cruise_acceleration: 0.3
+  slow_error: 0.15       # 어느 기체든 자기 자리에서 이만큼 벗어나면 편대가 속도를 줄이기 시작하고
+  stop_error: 0.5        # 이만큼 벗어나면 편대가 멈춰서 기다린다 (봉을 피하는 동안)
+
+formation:
+  shape: square          # square / diamond / line(횡대) / column(종대) / custom
+  spacing: 0.8           # 이웃 기체 간격 [m]. separation.comfort보다 커야 한다
+  align_with_route: true # true면 편대의 앞쪽 = 스타트→골 방향
+  offsets: []            # shape: custom일 때 기체 수만큼의 [x, y] (편대 중심 기준)
+
+# 비행 공간 [[x최소, y최소, z최소], [x최대, y최대, z최대]]. 그물/벽보다 안쪽으로 잡는다.
+# 기체는 회피 중에도 이 밖으로 나가는 계획을 세우지 않는다. z 범위가 회피 때 쓸 수 있는 높이다.
+bounds: [[-1.8, -1.5, 0.5], [1.8, 1.5, 1.5]]
+
+limits:                  # 회피할 때 쓸 수 있는 기체 한계 (축별)
+  speed: 0.7             # [m/s]
+  acceleration: 1.5      # [m/s^2]
+  vertical_speed: 0.4
+  vertical_acceleration: 1.0
+
+separation:              # 기체 중심 간 거리
+  minimum: 0.40          # 절대 이보다 가까워지지 않게 계획한다 (하드 제약)
+  comfort: 0.55          # 이보다 가까워지면 이웃이 부드럽게 비켜 준다
+  vertical_ratio: 2.5    # 위아래로는 minimum의 2.5배를 띄운다 (하강풍)
+
+obstacles:
+  enabled: true
+  names: [wand]          # QTM에서 봉에 붙인 rigid body 이름. 여러 개 가능: [wand, wand2]
+  radius: 0.45           # 봉 rigid body 중심과 기체 중심 사이에 지킬 거리 [m]
+  vertical_ratio: 2.0    # 위아래로는 radius의 2배 (봉이 길쭉하고, 든 사람의 팔이 있으므로)
+  prediction_time: 0.5   # 봉이 지금 속도로 이만큼 더 움직인다고 예측 [s]
+  growth: 0.25           # 예측이 멀수록 반경을 키우는 속도 [m/s] (사람 손은 금방 방향을 바꾼다)
+  max_growth: 0.25
+  timeout: 0.5           # 모캡이 봉을 이만큼 놓치면 장애물에서 뺀다 [s]
+  max_speed: 3.0
+  velocity_filter: 0.08
+
+mpc:
+  dt: 0.1
+  steps: 15              # 예측 지평 = dt * steps = 1.5 s
+  plan_rate: 20.0        # 재계획 [Hz]
+  stream_rate: 50.0      # setpoint 전송 [Hz]. 4대 x 50 Hz = 초당 200패킷
+  sqp_iterations: 2
+  solver_tolerance: 1.0e-3
+  solver_iterations: 1500
+  weights:
+    position: 1.0
+    height: 3.0          # 높이를 유지하려는 정도. 크면 옆으로 피하고, 작으면 위아래로도 피한다
+    velocity: 0.3
+    acceleration: 0.05
+    jerk: 0.3
+    terminal_gain: 3.0
+    comfort_slack: 3.0
+    comfort_slack_quadratic: 30.0
+    obstacle_slack: 60.0
+    obstacle_slack_quadratic: 200.0
+
+flight:
+  takeoff_duration: 3.5
+  takeoff_timeout: 12.0
+  land_speed: 0.2
+  land_height: 0.04
+  land_settle: 0.5
+  land_timeout: 4.0
+  formed_tolerance: 0.12 # 모든 기체가 자기 자리에서 이 안에 1초 있으면 '편대 정렬'
+  hold_before_go: 3.0    # mission: 정렬 후 이만큼 기다렸다가 골로 출발
+  auto_go: true          # false면 go 명령을 보낼 때까지 스타트에서 기다린다
+  auto_land: false       # true면 도착 후 auto_land_delay 뒤 착륙
+  auto_land_delay: 5.0
+
+safety:
+  pose_timeout: 0.5            # 기체 위치가 이만큼 끊기면 전체 착륙
+  max_tracking_error: 0.6      # 명령과 실제 위치가 이만큼 벌어진 채
+  tracking_error_time: 0.5     # 이 시간 이상 지속되면 전체 착륙
+  tracking_reset_distance: 0.3 # 이만큼 벌어지면 그 기체는 실제 위치에서 다시 계획
+  geofence_margin: 0.3         # bounds를 이만큼 넘으면 전체 착륙
+  start_stable_window: 0.5
+  start_stable_spread: 0.05    # 이륙 전 위치 흔들림 허용치
+  start_timeout: 10.0          # start 후 이 시간 안에 이륙 조건이 안 맞으면 취소
+  ground_height: 0.15          # 이륙 전 기체 z가 이보다 높으면 이륙하지 않는다
