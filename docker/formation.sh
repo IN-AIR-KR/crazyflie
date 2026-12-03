@@ -28,7 +28,6 @@
 #     status                단계, 기체 위치, 봉 위치 1회 출력
 #
 #   실행 터미널에서 Ctrl+C: 먼저 착륙시키고 끝난 뒤 종료한다. 한 번 더 누르면 즉시 종료(날던 기체는 떨어진다).
-#   서버 없이 강제로 모터를 끄려면 docker/mapf.sh estop all
 set -euo pipefail
 cf_script="$(realpath "${BASH_SOURCE[0]}")"
 cd "$(dirname "$cf_script")"
@@ -36,7 +35,7 @@ cd "$(dirname "$cf_script")"
 cf_command="${1:-help}"
 if [[ $# -gt 0 ]]; then shift; fi
 
-# mapf.sh와 같은 방식으로 compose 구성을 고른다. 구성이 다르면 컨테이너가 다시 만들어지기 때문이다.
+# GPU가 있으면 GPU compose 구성을 함께 쓴다. 구성이 바뀌면 컨테이너가 다시 만들어진다. MAPF_GPU=1/0으로 강제할 수 있다.
 cf_gpu="${MAPF_GPU:-}"
 if [[ -z "$cf_gpu" ]]; then
   cf_gpu=0
@@ -135,7 +134,7 @@ case "$cf_command" in
     cf_ctl "$cf_command"
     ;;
   help|-h|--help)
-    sed -n '2,33p' "$cf_script" | sed 's/^# \{0,1\}//'
+    sed -n '2,32p' "$cf_script" | sed 's/^# \{0,1\}//'
     ;;
   *)
     printf '알 수 없는 명령: %s (docker/formation.sh help)\n' "$cf_command" >&2
