@@ -134,7 +134,7 @@ case "$cf_command" in
     cf_ctl "$cf_command"
     ;;
   help|-h|--help)
-    sed -n '2,32p' "$cf_script" | sed 's/^# \{0,1\}//'
+    sed -n '2,30p' "$cf_script" | sed 's/^# \{0,1\}//'
     ;;
   *)
     printf '알 수 없는 명령: %s (docker/formation.sh help)\n' "$cf_command" >&2
