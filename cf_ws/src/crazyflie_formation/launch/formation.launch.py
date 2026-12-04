@@ -123,6 +123,6 @@ def generate_launch_description():
         DeclareLaunchArgument('mocap_host', default_value='', description='QTM PC IP (비우면 motion_capture.yaml)'),
         DeclareLaunchArgument('fake_wand', default_value='false', description='sim 전용: 가짜 봉'),
         DeclareLaunchArgument('firmware_bindings', default_value='/workspace/crazyflie-firmware/build', description='sim 전용: cffirmware 경로'),
-        DeclareLaunchArgument('rviz', default_value='false'),
+        DeclareLaunchArgument('rviz', default_value='true'),
         OpaqueFunction(function=start),
     ])

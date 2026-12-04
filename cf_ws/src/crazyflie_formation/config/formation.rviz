@@ -12,8 +12,12 @@ Visualization Manager:
     - Class: rviz_default_plugins/TF
       Name: TF
       Enabled: true
+      Frame Timeout: 1.0
+      Marker Scale: 0.5
+      Show Arrows: true
+      Show Axes: true
       Show Names: true
-      Marker Scale: 0.3
+      Update Interval: 0.0
     - Class: rviz_default_plugins/MarkerArray
       Name: Formation
       Enabled: true
