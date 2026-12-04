@@ -7,8 +7,8 @@ mode: mission            # mission: 스타트→골 편대비행 / hover: 이륙
 state_source: poses      # poses: 모캡 /poses (실기체) / tf: 시뮬레이션 / pose: 기체 추정값 /cfN/pose
 
 route:
-  start: [-1.0, 0.0]     # 편대 중심의 스타트 지점 [x, y]
-  goal: [1.0, 0.0]       # 편대 중심의 골 지점 [x, y]
+  start: [-0.7, 0.0]     # 편대 중심의 스타트 지점 [x, y]  (3x3 m 공간, 원점 = 공간 중앙 기준)
+  goal: [0.7, 0.0]       # 편대 중심의 골 지점 [x, y]
   height: 1.0            # 비행 높이 (이륙 높이와 같다)
   cruise_speed: 0.3      # 편대 이동 속도 [m/s]
   cruise_acceleration: 0.3
@@ -16,14 +16,15 @@ route:
   stop_error: 0.5        # 이만큼 벗어나면 편대가 멈춰서 기다린다 (봉을 피하는 동안)
 
 formation:
-  shape: square          # square / diamond / line(횡대) / column(종대) / custom
+  shape: custom          # square / diamond / line(횡대) / column(종대) / custom
   spacing: 0.8           # 이웃 기체 간격 [m]. separation.comfort보다 커야 한다
   align_with_route: true # true면 편대의 앞쪽 = 스타트→골 방향
-  offsets: []            # shape: custom일 때 기체 수만큼의 [x, y] (편대 중심 기준)
+  # 5대: 네 모서리 + 가운데 (X자). 모서리 간 0.84 m, 가운데-모서리 0.59 m. 4대로 날릴 때는 shape: square로 바꾼다.
+  offsets: [[0.42, 0.42], [0.42, -0.42], [-0.42, -0.42], [-0.42, 0.42], [0.0, 0.0]]
 
 # 비행 공간 [[x최소, y최소, z최소], [x최대, y최대, z최대]]. 그물/벽보다 안쪽으로 잡는다.
 # 기체는 회피 중에도 이 밖으로 나가는 계획을 세우지 않는다. z 범위가 회피 때 쓸 수 있는 높이다.
-bounds: [[-1.8, -1.5, 0.5], [1.8, 1.5, 1.5]]
+bounds: [[-1.3, -1.3, 0.5], [1.3, 1.3, 1.5]]   # 3x3 m 공간에서 가장자리 0.2 m를 뺀 범위
 
 limits:                  # 회피할 때 쓸 수 있는 기체 한계 (축별)
   speed: 0.7             # [m/s]
