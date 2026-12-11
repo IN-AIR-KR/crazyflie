@@ -254,7 +254,13 @@ class FormationNode:
                 abs(self.tracks[n].position[2] - self.height) <= 0.15 and np.linalg.norm(self.tracks[n].velocity) <= 0.2 for n in self.names):
             positions = {n: np.array([*self.tracks[n].position[:2], self.height]) for n in self.names}
             self.planner.reset(positions, now)
-            self.planner.assign('start')
+            if self.cfg['mode'] == 'hover':
+                center = np.mean(list(positions.values()), axis=0)
+                self.planner.anchors['start'] = center
+                self.planner.assign('start')
+                self.planner.offsets = {n: positions[n] - center for n in self.names}
+            else:
+                self.planner.assign('start')
             self.yaw_command = dict(self.yaw)
             self.error_since, self.fallback_since = {}, None
             self._phase('FLYING', now)

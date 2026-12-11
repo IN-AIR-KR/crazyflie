@@ -11,7 +11,7 @@ fileversion: 3
 
 robots:
   cf1:
-    enabled: false
+    enabled: true
     uri: "radio://0/80/2M/E7E7E7E7E1"
     initial_position: [-1.4, 0.4, 0.0]
     type: cf21_active
@@ -23,16 +23,18 @@ robots:
     type: cf21_active
 
   cf3:
-    enabled: false
-    uri: "radio://0/80/2M/E7E7E7E7E5"
+    enabled: true
+    uri: "radio://0/80/2M/E7E7E7E7E3"
     initial_position: [-0.6, 0.4, 0.0]
     type: cf21_active
 
-  cf4:
-    enabled: false
-    uri: "radio://0/80/2M/E7E7E7E7E7"
+  cf5:
+    enabled: true
+    uri: "radio://0/80/2M/E7E7E7E7E5"
     initial_position: [-0.6, -0.4, 0.0]
     type: cf21_active
+
+    
 
 robot_types:
   # Active Marker Deck + Qualisys: QTM이 rigid body(6DOF)를 직접 계산한다 -> vendor.
@@ -60,7 +62,7 @@ all:
     enabled: true
     default_topics:
       pose:
-        frequency: 10  # Hz. 편대 노드는 모캡 /poses를 직접 쓰므로 낮게 둔다 (무선 대역폭 절약)
+        frequency: 2   # Hz. 편대 노드는 모캡 /poses를 직접 쓰므로 낮게 둔다 (무선 대역폭 절약)
       status:
         frequency: 1   # Hz. 배터리·통신 상태 경고에 필요
   broadcasts:

@@ -52,6 +52,7 @@ services:
       - cf_ws_build:/workspace/cf_ws/build
       - cf_ws_install:/workspace/cf_ws/install
       - cf_ws_log:/workspace/cf_ws/log
+      - ../crazyflie-firmware:/workspace/crazyflie-firmware
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - /dev/bus/usb:/dev/bus/usb
       - /etc/localtime:/etc/localtime:ro
