@@ -40,7 +40,7 @@ def test_backend_route_and_bounds(hardware, start_x, extent):
     cfg = settings.load(path, hardware=hardware)
     settings.validate(cfg, 4)
     assert cfg['route']['start'] == [start_x, 0.0]
-    assert cfg['route']['goal'] == [0.7, 0.0]
+    assert cfg['route']['goal'] == [1.5 if hardware else 0.7, 0.0]
     assert cfg['bounds'] == [[-extent, -extent, 0.2], [extent, extent, 1.5]]
     override = settings.load(path, {'route': {'start': [-0.5, 0.2]}}, hardware=hardware)
     assert override['route']['start'] == [-0.5, 0.2]

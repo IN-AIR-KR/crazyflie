@@ -273,6 +273,23 @@ class FormationNode:
                 self._start_descent(now, 'tick 예외')
         if self.tick_count % 10 == 0:
             self._publish(now)
+        if self.cfg['obstacles']['enabled'] and self._every('obstacle_distances', 1.0, now):
+            self._log_obstacle_distances(now)
+
+    def _log_obstacle_distances(self, now):
+        for name, obstacle in self.tracker.tracks.items():
+            prefix = f'장애물 거리 [{name}]'
+            if obstacle.age(now) > self.cfg['obstacles']['timeout']:
+                self.log.info(f'{prefix} 장애물 위치 미수신')
+                continue
+            distances = []
+            for robot, track in self.tracks.items():
+                if track.age(now) > self.cfg['safety']['pose_timeout']:
+                    distances.append(f'{robot}=위치 미수신')
+                else:
+                    distance = np.linalg.norm(track.position - obstacle.position)
+                    distances.append(f'{robot}={distance:.2f} m')
+            self.log.info(f"{prefix} {', '.join(distances)}")
 
     def _tick_idle(self, now):
         if self.start_requested_at is None:

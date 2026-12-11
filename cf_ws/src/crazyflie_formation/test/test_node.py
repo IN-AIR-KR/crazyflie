@@ -80,6 +80,7 @@ class Harness:
         self.emergencies = 0
         self.ros.emergency = lambda: setattr(self, 'emergencies', self.emergencies + 1)
         self.t = 100.0
+        self.wand_name = 'wand'
         self.wand = wand                      # t(초) → 위치 또는 None
         self.lost = set()                     # 모캡이 놓친 기체
         cfg = settings.load(None, overrides)
@@ -103,7 +104,7 @@ class Harness:
                 wand = self.wand(self.t - 100.0) if self.wand else None
                 items = [(cf.prefix[1:], cf.pos) for cf in self.cfs if cf.prefix[1:] not in self.lost]
                 if wand is not None:
-                    items.append(('wand', wand))
+                    items.append((self.wand_name, wand))
                     self.min_wand = min(self.min_wand, min(float(np.linalg.norm(cf.pos - wand)) for cf in self.cfs))
                 for name, p in items:
                     pose = mocap_msgs.NamedPose()
@@ -186,6 +187,29 @@ def test_real_prearm_status_logged_once_per_robot(harness, monkeypatch, mission)
     assert all(cf.calls == ['arm', 'takeoff'] for cf in h.cfs)
 
 
+def test_obstacle_distances_in_log(harness):
+    from unittest.mock import Mock
+
+    h = harness(wand=lambda _: (-1.3, 0.9, 0.8))
+    h.node.log = Mock()
+    h.run(0.8)
+
+    def distance_lines():
+        return [c.args[0] for c in h.node.log.info.call_args_list if c.args[0].startswith('장애물 거리')]
+
+    assert distance_lines() == ['장애물 거리 [wand] cf1=0.80 m, cf2=1.00 m, cf3=1.44 m, cf5=1.97 m']
+    h.lost.add('cf3')
+    h.run(1.4)
+    assert 'cf3=위치 미수신' in distance_lines()[-1]
+    h.wand = None
+    h.run(1.2)
+    assert distance_lines()[-1] == '장애물 거리 [wand] 장애물 위치 미수신'
+    h.node.cfg['obstacles']['enabled'] = False
+    h.node.log.reset_mock()
+    h.run(1.2)
+    assert not distance_lines()
+
+
 def test_mission_with_wand(harness):
     # 편대가 골로 가는 도중(약 12~19초) 봉이 경로를 가로지른다.
     def wand(t):
@@ -245,9 +269,13 @@ def test_unstable_hover_restarts_gate_without_recapturing(harness):
     assert h.run(2, lambda: h.node.stage == 'FORMING')
 
 
-def test_configured_mission_lands_after_one_start(harness):
-    cfg = settings.load(Path(__file__).resolve().parents[1] / 'config' / 'formation.yaml')
-    h = harness(overrides=cfg)
+@pytest.mark.parametrize('hardware_route', [False, True])
+def test_configured_mission_lands_after_one_start(harness, hardware_route):
+    cfg = settings.load(Path(__file__).resolve().parents[1] / 'config' / 'formation.yaml', hardware=hardware_route)
+    h = harness(overrides=cfg, wand=(lambda _: (0.25, 0.15, 0.5)) if hardware_route else None)
+    if hardware_route:
+        h.wand_name = 'obstacle'  # 현장 QTM의 실제 6DOF 이름
+
     def request_mission():
         return h.node._start_mission(Trigger.Request(), Trigger.Response())
 
@@ -255,6 +283,10 @@ def test_configured_mission_lands_after_one_start(harness):
     h.run(1.0)
     assert h.node.phase == 'IDLE' and all(not cf.calls for cf in h.cfs)
     assert request_mission().success
+    if hardware_route:
+        [(name, position, _)] = h.node.tracker.current(h.t)
+        assert name == 'obstacle'
+        np.testing.assert_allclose(position, [0.25, 0.15, 0.5])
     assert not request_mission().success  # 같은 틱의 중복 요청
     assert h.run(10, lambda: h.node.stage == 'HOVERING')
     captured = {n: t.position[:2].copy() for n, t in h.node.tracks.items()}
@@ -277,7 +309,15 @@ def test_configured_mission_lands_after_one_start(harness):
     ready = h.t
     assert h.run(10.0, lambda: h.node.stage == 'TRANSIT')
     assert h.t - ready >= cfg['flight']['hold_before_go']
+    if hardware_route:
+        # 앞·뒤 슬롯의 직선 경로에서 0.15 m 떨어진 봉을 둔 뒤 위로 들어 올린다.
+        h.run(8.0)
+        assert h.node.stage == 'TRANSIT'
+        lift_start = h.t - 100.0
+        h.wand = lambda t: (0.25, 0.15, 0.5 + min(1.5, 0.4 * (t - lift_start)))
     assert h.run(30.0, lambda: h.node.stage == 'ARRIVED')
+    if hardware_route:
+        assert h.min_wand >= cfg['obstacles']['radius'] - 0.05
     arrived = h.t
     assert h.node.planner.destination == 'goal'
     assert h.run(10.0, lambda: h.node.phase == 'BRAKING')

@@ -26,8 +26,12 @@ bounds: [[-1.3, -1.3, 0.2], [1.3, 1.3, 1.5]]   # 3x3 m 공간에서 가장자리
 
 # cpp/cflib 실물 백엔드에서만 적용한다. 각 기체의 초기 위치는 Qualisys /poses에서 받는다.
 hardware:
+  obstacles:
+    names: [obstacle]    # 현장 QTM 6DOF에 등록된 철자. /poses의 name과 일치해야 한다.
+    radius: 0.35         # 실물 장애물 중심에서 기체 중심까지의 기본 수평 반경 [m]
   route:
     start: [-1.0, 0.0]    # 제자리 호버링이 안정된 뒤 모일 마름모 중심
+    goal: [1.5, 0.0]
   bounds: [[-3.0, -3.0, 0.2], [3.0, 3.0, 1.5]]
 
 limits:                  # 회피할 때 쓸 수 있는 기체 한계 (축별)
