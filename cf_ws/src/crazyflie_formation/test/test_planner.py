@@ -34,7 +34,7 @@ def test_diamond_vertex_outside_room_with_center_inside():
         settings.validate(cfg, 4)
 
 
-@pytest.mark.parametrize(('hardware', 'start_x', 'extent'), [(False, -0.7, 1.3), (True, -1.0, 3.0)])
+@pytest.mark.parametrize(('hardware', 'start_x', 'extent'), [(False, -0.7, 1.3), (True, -1.5, 3.0)])
 def test_backend_route_and_bounds(hardware, start_x, extent):
     path = Path(__file__).resolve().parents[1] / 'config' / 'formation.yaml'
     cfg = settings.load(path, hardware=hardware)
