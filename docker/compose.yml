@@ -45,7 +45,8 @@ services:
       # using docker/compose.gpu.yml with a working host GPU driver.
       - LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-1}
       - XAUTHORITY=/tmp/.docker.xauth
-      - ROS_DOMAIN_ID=0
+      - ROS_DOMAIN_ID=${CF_ROS_DOMAIN_ID:-42}
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=${CF_ROS_DISCOVERY_RANGE:-LOCALHOST}
     volumes:
       - ../cf_ws/src:/workspace/cf_ws/src
       - cf_ws_build:/workspace/cf_ws/build

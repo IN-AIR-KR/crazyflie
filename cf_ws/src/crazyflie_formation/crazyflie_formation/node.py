@@ -3,7 +3,7 @@
 단계(phase)
   IDLE        start 명령 대기. 위치가 들어오는지, 봉이 보이는지 주기적으로 알려 준다.
   TAKEOFF     기체별(unicast) 고수준 takeoff. 같은 채널의 다른 기체는 반응하지 않는다.
-  FLYING      편대 DMPC. stage: FORMING(자리 잡기) → READY → TRANSIT(이동) → ARRIVED
+  FLYING      편대 DMPC. stage: HOVERING → FORMING(자리 잡기) → READY → TRANSIT(이동) → ARRIVED
   BRAKING     착륙 전 제자리 정지
   DESCENDING  저수준 setpoint로 바닥까지 내린 뒤 disarm (고수준 land로 넘기면 SUP: Crashed가 났던 이력)
   EMERGENCY   모터 즉시 정지
@@ -26,19 +26,21 @@ from .tracking import ObstacleTracker, Track
 
 
 class FormationNode:
-    def __init__(self, swarm, cfg):
+    def __init__(self, swarm, cfg, *, hardware=False):
         from geometry_msgs.msg import PoseStamped
         from rclpy.clock import Clock, ClockType
         from rclpy.qos import qos_profile_sensor_data
         from std_msgs.msg import String
+        from std_srvs.srv import Trigger
         from tf2_msgs.msg import TFMessage
         from visualization_msgs.msg import MarkerArray
 
         self.swarm, self.node, self.cfg = swarm, swarm.allcfs, cfg
+        self.hardware = hardware
         self.handles = {cf.prefix.strip('/'): cf for cf in self.node.crazyflies}
         self.names = tuple(sorted(self.handles))
-        if not self.names:
-            raise RuntimeError('연결된 Crazyflie가 없습니다.')
+        if self.names != ('cf1', 'cf2', 'cf3', 'cf5'):
+            raise RuntimeError(f'연결된 기체 {self.names}: cf1, cf2, cf3, cf5가 필요합니다.')
         self.log = self.node.get_logger()
         self.planner = FormationPlanner(self.names, cfg)     # 설정 검증 포함 (편대 간격, 경계)
         self.tracks = {name: Track() for name in self.names}
@@ -63,6 +65,7 @@ class FormationNode:
 
         source = cfg['state_source']
         self.subscriptions = [self.node.create_subscription(String, '/formation/control', self._control, 10)]
+        self.node.create_service(Trigger, '/formation/start_mission', self._start_mission)
         try:
             from motion_capture_tracking_interfaces.msg import NamedPoseArray
             self.subscriptions.append(self.node.create_subscription(NamedPoseArray, '/poses', self._poses, qos_profile_sensor_data))
@@ -84,7 +87,8 @@ class FormationNode:
                       f"장애물={'/'.join(obs['names']) if obs['enabled'] else '사용 안 함'}")
         self.log.info(f"start {cfg['route']['start']} → goal {cfg['route']['goal']}, 높이 {self.height} m, "
                       f"편대 {cfg['formation']['shape']} {cfg['formation']['spacing']} m")
-        self.log.info('대기 중: /formation/control 로 {"op": "start"} 를 보내면 이륙합니다.')
+        self.log.info('지상 대기 중. 임무 시작: ros2 launch crazyflie_formation mission.launch.py'
+                      if cfg['mode'] == 'mission' else '지상 대기 중. hover 시작: ctl start')
 
     # ---- 입력 ----
     def now(self):
@@ -120,6 +124,26 @@ class FormationNode:
         if math.isfinite(yaw):
             self.yaw[name] = yaw
 
+    def _start_mission(self, request, response):
+        now = self.now()
+        flight = self.cfg['flight']
+        if self.phase != 'IDLE' or self.start_requested_at is not None:
+            reason = f'이미 출발 요청을 받았거나 비행 중입니다 (단계 {self.phase}).'
+        elif len(self.names) != 4:
+            reason = f'4대 임무에 연결된 기체가 {len(self.names)}대입니다.'
+        elif self.cfg['mode'] != 'mission' or not (flight['auto_go'] and flight['auto_land']):
+            reason = '준비 설정에서 mode=mission, auto_go=true, auto_land=true가 필요합니다.'
+        else:
+            reason = self._not_ready(now)
+        response.success = reason is None
+        if response.success:
+            self.start_requested_at = now
+            response.message = '4대 이륙 조건 확인. 편대 노드가 목표 이동과 착륙까지 진행합니다.'
+            self.log.info(response.message)
+        else:
+            response.message = reason
+        return response
+
     def _control(self, message):
         try:
             op = json.loads(message.data).get('op')
@@ -143,7 +167,7 @@ class FormationNode:
             elif self.phase == 'FLYING':
                 self._brake('land 명령')
         elif op in ('go', 'back'):
-            if self.phase == 'FLYING' and self.stage != 'FORMING':
+            if self.phase == 'FLYING' and self.stage in ('READY', 'ARRIVED', 'TRANSIT'):
                 target = 'goal' if op == 'go' else 'start'
                 self.planner.go(target)
                 self._stage('TRANSIT', now)
@@ -185,6 +209,33 @@ class FormationNode:
         return False
 
     # ---- 이륙 전 점검 ----
+    def _log_prearm_status(self, now):
+        from crazyflie_interfaces.msg import Status
+
+        power_states = {
+            Status.PM_STATE_BATTERY: 'BATTERY', Status.PM_STATE_CHARGING: 'CHARGING',
+            Status.PM_STATE_CHARGED: 'CHARGED', Status.PM_STATE_LOW_POWER: 'LOW_POWER',
+            Status.PM_STATE_SHUTDOWN: 'SHUTDOWN',
+        }
+        for name in self.names:
+            status = self.handles[name].get_status()
+            prefix = f'이륙 전 상태 [{name}]'
+            if not status:
+                self.log.warning(f'{prefix} /{name}/status 미수신')
+                continue
+            age = now - (status['timestamp_sec'] + status['timestamp_nsec'] * 1e-9)
+            power = status['pm_state']
+            flags = status['supervisor']
+            detail = (f"battery_voltage={status['battery']:.3f} V "
+                      f"pm_state={power}({power_states.get(power, 'UNKNOWN')}) "
+                      f"supervisor_info=0x{flags:04x} locked={bool(flags & Status.SUPERVISOR_INFO_IS_LOCKED)} "
+                      f"can_arm={bool(flags & Status.SUPERVISOR_INFO_CAN_BE_ARMED)} "
+                      f"armed={bool(flags & Status.SUPERVISOR_INFO_IS_ARMED)} age={age:.2f}s")
+            if 0 <= age <= 2.0:  # 실물 /status 기본 주기는 1초
+                self.log.info(f'{prefix} {detail}')
+            else:
+                self.log.warning(f'{prefix} 최신 상태 확인 불가 (마지막 샘플) {detail}')
+
     def _not_ready(self, now):
         safety = self.cfg['safety']
         stale = [n for n in self.names if self.tracks[n].age(now) > safety['pose_timeout']]
@@ -235,6 +286,8 @@ class FormationNode:
         if reason is None:
             self.start_requested_at = None
             flight = self.cfg['flight']
+            if self.hardware:
+                self._log_prearm_status(now)
             for handle in self.handles.values():
                 handle.arm(True)
             for handle in self.handles.values():    # 기체별 unicast: 브로드캐스트 takeoff는 켜져 있는 다른 기체도 띄운다
@@ -253,14 +306,13 @@ class FormationNode:
         if elapsed >= flight['takeoff_duration'] + 0.5 and fresh and all(
                 abs(self.tracks[n].position[2] - self.height) <= 0.15 and np.linalg.norm(self.tracks[n].velocity) <= 0.2 for n in self.names):
             positions = {n: np.array([*self.tracks[n].position[:2], self.height]) for n in self.names}
-            self.planner.reset(positions, now)
-            self.planner.assign('start')
+            self.planner.hover_at_takeoff(positions, now)
             self.yaw_command = dict(self.yaw)
             self.error_since, self.fallback_since = {}, None
             self._phase('FLYING', now)
-            self._stage('FORMING', now)
+            self._stage('HOVERING', now)
             slots = ', '.join(f'{n}→({p[0]:+.2f},{p[1]:+.2f})' for n, p in self.planner.slots().items())
-            self.log.info(f'편대 자리 배정: {slots}')
+            self.log.info(f'제자리 호버링 기준: {slots}')
         elif elapsed > flight['takeoff_timeout']:
             heights = ', '.join(f'{n} z={self.tracks[n].position[2]:.2f}' for n in self.names if self.tracks[n].position is not None)
             self._land_high_level(f'이륙 시간 초과: {heights}')
@@ -269,7 +321,7 @@ class FormationNode:
         if now - self.phase_started >= 3.5:
             for handle in self.handles.values():
                 handle.arm(False)
-            self._phase('IDLE', now, '착륙 완료')
+            self._finish_landing(now)
 
     def _tick_emergency(self, now):
         pass
@@ -294,9 +346,20 @@ class FormationNode:
         formed = self.planner.formed(now, {n: self.tracks[n].position for n in self.names})
         self.formed_since = (self.formed_since if self.formed_since is not None else now) if formed else None
         settled = self.formed_since is not None and now - self.formed_since >= 1.0
-        if self.stage == 'FORMING' and settled:
+        if self.stage == 'HOVERING' and self.cfg['mode'] == 'mission':
+            slots = self.planner.slots()
+            if all(track.stable_at(slots[name], self.stage_started, flight['formed_tolerance'],
+                                   self.cfg['safety']['pose_timeout'])
+                   for name, track in self.tracks.items()):
+                # Only the references change. The running trajectories are continuous.
+                self.planner.assign('start')
+                self._stage('FORMING', now)
+                self.log.info(f'마름모 형성 시작 t={now:.9f}')
+        elif self.stage == 'FORMING' and settled:
             self._stage('READY', now)
             self.log.info('편대 정렬 완료' + ('' if self.cfg['mode'] == 'mission' and flight['auto_go'] else ' (go 명령을 기다립니다)'))
+        elif self.stage == 'READY' and not formed:
+            self._stage('FORMING', now)
         elif self.stage == 'READY' and self.cfg['mode'] == 'mission' and flight['auto_go'] and now - self.stage_started >= flight['hold_before_go']:
             self.planner.go('goal')
             self._stage('TRANSIT', now)
@@ -304,7 +367,10 @@ class FormationNode:
         elif self.stage == 'TRANSIT' and self.planner.leader.arrived and settled:
             self._stage('ARRIVED', now)
             self.log.info(f'{self.planner.destination} 도착, 편대 유지 중')
-        elif self.stage == 'ARRIVED' and flight['auto_land'] and now - self.stage_started >= flight['auto_land_delay']:
+        elif self.stage == 'ARRIVED' and not formed:
+            self._stage('TRANSIT', now)
+        elif (self.stage == 'ARRIVED' and self.cfg['mode'] == 'mission' and flight['auto_land']
+              and now - self.stage_started >= flight['auto_land_delay']):
             self._brake('도착 후 자동 착륙')
 
     def _plan(self, now):
@@ -380,15 +446,26 @@ class FormationNode:
             self.handles[name].cmdFullState([float(x), float(y), float(z)], [0.0, 0.0, vz], [0.0, 0.0, 0.0], self.yaw_command[name], [0.0, 0.0, 0.0])
         if elapsed < longest + flight['land_settle']:
             return
-        seen = [n for n in self.names if self.tracks[n].age(now) <= self.cfg['safety']['pose_timeout']]
-        down = all(self.tracks[n].position[2] <= floor + 0.12 for n in seen)
-        if down or elapsed > longest + flight['land_settle'] + flight['land_timeout']:
-            if not down:
-                self.log.error('바닥 도달을 확인하지 못했지만 모터를 끕니다.')
+        if self._all_down(now) or elapsed > longest + flight['land_settle'] + flight['land_timeout']:
             for handle in self.handles.values():
                 handle.arm(False)
-            self.descent, self.stage = None, None
-            self._phase('IDLE', now, '착륙 완료, disarm. start로 다시 이륙할 수 있습니다')
+            self._finish_landing(now)
+
+    def _all_down(self, now):
+        return all(track.age(now) <= self.cfg['safety']['pose_timeout']
+                   and track.position[2] <= self.cfg['flight']['land_height'] + 0.12
+                   for track in self.tracks.values())
+
+    def _finish_landing(self, now):
+        self.descent, self.stage = None, None
+        if self._all_down(now):
+            self._phase('IDLE', now, '전 기체 착륙 확인, disarm')
+        else:
+            self._phase('LANDING_UNCONFIRMED', now, 'disarm 전송, 전 기체의 지상 위치 확인 대기')
+
+    def _tick_landing_unconfirmed(self, now):
+        if self._all_down(now):
+            self._finish_landing(now)
 
     # ---- 출력 ----
     def _publish(self, now):
@@ -442,6 +519,7 @@ def options(args=None):
     from rclpy.utilities import remove_ros_args
     parser = argparse.ArgumentParser(description='Crazyflie 편대 DMPC 노드')
     parser.add_argument('--config', default=None, help='formation.yaml 경로')
+    parser.add_argument('--hardware', action='store_true', help='실물 백엔드의 설정을 적용')
     parser.add_argument('--mode', default='', help='mission / hover (비우면 YAML 값)')
     parser.add_argument('--start', default='', help='스타트 x,y (비우면 YAML 값)')
     parser.add_argument('--goal', default='', help='골 x,y (비우면 YAML 값)')
@@ -477,10 +555,10 @@ def main(args=None):
     from crazyflie_py import Crazyswarm
 
     opt = options(args)
-    cfg = settings.load(opt.config, overrides(opt))
+    cfg = settings.load(opt.config, overrides(opt), hardware=opt.hardware)
     swarm = Crazyswarm()      # 서버가 모든 기체에 연결될 때까지 기다린다
     try:
-        FormationNode(swarm, cfg)
+        FormationNode(swarm, cfg, hardware=opt.hardware)
         rclpy.spin(swarm.allcfs)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass

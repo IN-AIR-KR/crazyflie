@@ -1,5 +1,7 @@
 """편대 DMPC 오프라인 시험 (ROS 불필요)."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -22,6 +24,26 @@ def test_rejects_bad_settings():
         FormationPlanner(('a', 'b', 'c', 'd'), settings.load(None, {'formation': {'spacing': 0.5}}))
     with pytest.raises(ValueError):
         settings.load(None, {'typo': 1})
+
+
+def test_diamond_vertex_outside_room_with_center_inside():
+    cfg = settings.load(None, {'formation': {'shape': 'diamond'},
+                               'bounds': [[-1.3, -1.3, 0.2], [1.3, 1.3, 1.5]],
+                               'route': {'start': [-0.7, 0.0], 'goal': [1.0, 0.0]}})
+    with pytest.raises(ValueError, match='route.goal'):
+        settings.validate(cfg, 4)
+
+
+@pytest.mark.parametrize(('hardware', 'start_x', 'extent'), [(False, -0.7, 1.3), (True, -1.0, 3.0)])
+def test_backend_route_and_bounds(hardware, start_x, extent):
+    path = Path(__file__).resolve().parents[1] / 'config' / 'formation.yaml'
+    cfg = settings.load(path, hardware=hardware)
+    settings.validate(cfg, 4)
+    assert cfg['route']['start'] == [start_x, 0.0]
+    assert cfg['route']['goal'] == [0.7, 0.0]
+    assert cfg['bounds'] == [[-extent, -extent, 0.2], [extent, extent, 1.5]]
+    override = settings.load(path, {'route': {'start': [-0.5, 0.2]}}, hardware=hardware)
+    assert override['route']['start'] == [-0.5, 0.2]
 
 
 def test_assignment_avoids_crossing():

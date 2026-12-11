@@ -125,6 +125,14 @@ class FormationPlanner:
         self.plans = {name: Plan.hover(now, self.dt, self.N, positions[name]) for name in self.names}
         self.hold_points, self._resync, self._last = None, {}, now
 
+    def hover_at_takeoff(self, positions, now):
+        """Capture the measured takeoff layout while keeping mission anchors intact."""
+        self.reset(positions, now)
+        centre = np.mean(list(positions.values()), axis=0)
+        self.leader = Leader(centre, self.leader.cruise, self.leader.accel)
+        self.offsets = {name: position - centre for name, position in positions.items()}
+        self.destination = 'hover'
+
     def assign(self, anchor='start'):
         """현재 위치에서 이동 거리(제곱 합)가 가장 작게 자리를 배정한다. 서로 엇갈려 지나가는 일을 줄인다."""
         centre = self.anchors[anchor]

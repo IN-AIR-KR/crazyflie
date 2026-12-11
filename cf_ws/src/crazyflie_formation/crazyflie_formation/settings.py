@@ -74,14 +74,19 @@ def parse_xy(text, label):
     return values
 
 
-def load(path=None, overrides=None):
-    """YAML(없으면 기본값)에 overrides(dict, 같은 구조)를 덮어쓴 뒤 검증한다."""
+def load(path=None, overrides=None, *, hardware=False):
+    """공통 YAML → 실물 실행 시 hardware 항목 → 실행 인자 순으로 적용한다."""
     cfg = copy.deepcopy(DEFAULTS)
     if path:
         data = yaml.safe_load(Path(path).read_text()) or {}
         if not isinstance(data, dict):
             raise ValueError(f'{path}: 최상위는 매핑이어야 합니다.')
+        hardware_settings = data.pop('hardware', {})
         _merge(cfg, data)
+        if hardware:
+            if not isinstance(hardware_settings, dict):
+                raise ValueError(f'{path}: hardware는 매핑이어야 합니다.')
+            _merge(cfg, hardware_settings)
     if overrides:
         _merge(cfg, overrides)
     validate(cfg)

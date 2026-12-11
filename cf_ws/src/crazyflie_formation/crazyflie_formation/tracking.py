@@ -41,6 +41,19 @@ class Track:
     def age(self, now):
         return math.inf if self.stamp is None else now - self.stamp
 
+    def stable_at(self, target, since, tolerance, max_gap):
+        """Use a full second of measurements after capture, including between planner ticks."""
+        if self.stamp is None or self.stamp - since < 1.0:
+            return False
+        previous = self.history[0][0]
+        if previous > self.stamp - 1.0:
+            return False
+        for stamp, position in self.history:
+            if stamp - previous > max_gap or np.linalg.norm(position - target) > tolerance:
+                return False
+            previous = stamp
+        return True
+
     def spread(self, window):
         """최근 window초 동안 축별 최대 흔들림 [m]. 아직 window만큼 안 모였으면 None."""
         if not self.history or self.history[-1][0] - self.history[0][0] < window * 0.9:

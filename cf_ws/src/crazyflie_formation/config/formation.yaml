@@ -3,28 +3,32 @@
 # start/goal은 파일을 고치지 않고 실행 인자로도 바꿀 수 있다:  start:=-1.2,0 goal:=1.2,0.3
 
 frame: world
-mode: mission            # mission: 스타트→골 편대비행 / hover: 이륙 후 start 지점에서 편대 자세만 유지
+mode: mission            # mission: 스타트→골 편대비행 / hover: 상승 완료 시의 개별 실측 XY 유지
 state_source: poses      # poses: 모캡 /poses (실기체) / tf: 시뮬레이션 / pose: 기체 추정값 /cfN/pose
 
 route:
   start: [-0.7, 0.0]     # 편대 중심의 스타트 지점 [x, y]  (3x3 m 공간, 원점 = 공간 중앙 기준)
   goal: [0.7, 0.0]       # 편대 중심의 골 지점 [x, y]
-  height: 1.0            # 비행 높이 (이륙 높이와 같다)
+  height: 0.5            # 비행 높이 (이륙 높이와 같다)
   cruise_speed: 0.3      # 편대 이동 속도 [m/s]
   cruise_acceleration: 0.3
   slow_error: 0.15       # 어느 기체든 자기 자리에서 이만큼 벗어나면 편대가 속도를 줄이기 시작하고
   stop_error: 0.5        # 이만큼 벗어나면 편대가 멈춰서 기다린다 (봉을 피하는 동안)
 
 formation:
-  shape: custom          # square / diamond / line(횡대) / column(종대) / custom
+  shape: diamond         # 진행 방향을 기준으로 앞·뒤·좌·우에 한 대씩 배치한다
   spacing: 0.8           # 이웃 기체 간격 [m]. separation.comfort보다 커야 한다
   align_with_route: true # true면 편대의 앞쪽 = 스타트→골 방향
-  # 5대: 네 모서리 + 가운데 (X자). 모서리 간 0.84 m, 가운데-모서리 0.59 m. 4대로 날릴 때는 shape: square로 바꾼다.
-  offsets: [[0.42, 0.42], [0.42, -0.42], [-0.42, -0.42], [-0.42, 0.42], [0.0, 0.0]]
 
 # 비행 공간 [[x최소, y최소, z최소], [x최대, y최대, z최대]]. 그물/벽보다 안쪽으로 잡는다.
 # 기체는 회피 중에도 이 밖으로 나가는 계획을 세우지 않는다. z 범위가 회피 때 쓸 수 있는 높이다.
-bounds: [[-1.3, -1.3, 0.5], [1.3, 1.3, 1.5]]   # 3x3 m 공간에서 가장자리 0.2 m를 뺀 범위
+bounds: [[-1.3, -1.3, 0.2], [1.3, 1.3, 1.5]]   # 3x3 m 공간에서 가장자리 0.2 m를 뺀 범위
+
+# cpp/cflib 실물 백엔드에서만 적용한다. 각 기체의 초기 위치는 Qualisys /poses에서 받는다.
+hardware:
+  route:
+    start: [-1.0, 0.0]    # 제자리 호버링이 안정된 뒤 모일 마름모 중심
+  bounds: [[-3.0, -3.0, 0.2], [3.0, 3.0, 1.5]]
 
 limits:                  # 회피할 때 쓸 수 있는 기체 한계 (축별)
   speed: 0.7             # [m/s]
@@ -79,7 +83,7 @@ flight:
   formed_tolerance: 0.12 # 모든 기체가 자기 자리에서 이 안에 1초 있으면 '편대 정렬'
   hold_before_go: 3.0    # mission: 정렬 후 이만큼 기다렸다가 골로 출발
   auto_go: true          # false면 go 명령을 보낼 때까지 스타트에서 기다린다
-  auto_land: false       # true면 도착 후 auto_land_delay 뒤 착륙
+  auto_land: true        # mission: 도착 후 auto_land_delay 뒤 착륙
   auto_land_delay: 5.0
 
 safety:

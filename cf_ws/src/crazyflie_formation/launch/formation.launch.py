@@ -1,15 +1,18 @@
-"""Crazyflie 편대 비행: Crazyswarm2 서버 + (Qualisys 모캡) + 편대 DMPC 노드.
+"""편대 준비: Crazyswarm2 서버, 위치 추적, 편대 노드와 RViz를 띄우고 지상에서 대기한다.
 
-    ros2 launch crazyflie_formation formation.launch.py mode:=hover          # 4대 이륙 → 편대 자세 유지
+    ros2 launch crazyflie_formation formation.launch.py mode:=hover          # 제자리 호버링 모드 준비
     ros2 launch crazyflie_formation formation.launch.py mode:=mission        # 스타트→골 + 봉 회피
-    ros2 launch crazyflie_formation formation.launch.py start:=-1.2,0 goal:=1.2,0.3
+    ros2 launch crazyflie_formation formation.launch.py start:=-0.65,0 goal:=0.65,0.1
     ros2 launch crazyflie_formation formation.launch.py backend:=sim fake_wand:=true   # 기체 없이
 
 실기체에서는 어느 프로세스가 죽어도 나머지를 끄지 않는다. 서버가 죽으면 기체가 떨어지기 때문이다.
 """
 
+import errno
 import os
 from pathlib import Path
+import socket
+import sys
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
@@ -37,11 +40,13 @@ def start(context):
     robots_file = Path(_arg(context, 'robots') or share / ('robots_sim.yaml' if sim else 'robots.yaml')).resolve()
     robots = yaml.safe_load(robots_file.read_text())
     enabled = [name for name, robot in robots['robots'].items() if robot.get('enabled')]
-    if not enabled:
-        raise ValueError(f'{robots_file}: enabled: true인 기체가 없습니다.')
+    if set(enabled) != {'cf1', 'cf2', 'cf3', 'cf5'}:
+        raise ValueError(f'{robots_file}: cf1, cf2, cf3, cf5 네 대가 활성화되어야 합니다 (현재 {enabled}).')
 
     # 노드에 넘길 인자. 여기서 한 번 읽어 잘못된 설정이면 서버를 띄우기 전에 멈춘다.
     arguments = ['--config', str(config)]
+    if not sim:
+        arguments.append('--hardware')
     route = {}
     for key in ('mode', 'start', 'goal', 'obstacle'):
         value = _arg(context, key)
@@ -52,7 +57,7 @@ def start(context):
     overrides = {'route': route} if route else {}
     if _arg(context, 'mode'):
         overrides['mode'] = _arg(context, 'mode')
-    cfg = settings.load(config, overrides)
+    cfg = settings.load(config, overrides, hardware=not sim)
     settings.validate(cfg, len(enabled))
     if sim:
         arguments.append('--state-source=tf')
@@ -60,7 +65,21 @@ def start(context):
             and cfg['state_source'] == 'poses':
         raise ValueError('state_source: poses인데 motion_capture가 꺼진 기체 유형이 있습니다.')
 
-    actions = [LogInfo(msg=f"[formation] 기체 {', '.join(enabled)} | backend={backend} | mode={cfg['mode']} | "
+    domain = int(context.environment.get('ROS_DOMAIN_ID', '0'))
+    if sys.platform.startswith('linux'):
+        # An abstract Unix socket belongs to the network namespace, shared by host-network
+        # containers. Holding it until launch exits also handles simultaneous starts.
+        guard = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            guard.bind(f'\0crazyflie_formation.launch.{domain}')
+        except OSError as exc:
+            guard.close()
+            if exc.errno == errno.EADDRINUSE:
+                raise RuntimeError(f'ROS 도메인 {domain}에서 편대 launch가 이미 실행 중입니다.') from exc
+            raise
+        context.extend_globals({'crazyflie_formation_launch_guard': guard})
+
+    actions = [LogInfo(msg=f"[formation] ROS_DOMAIN_ID={domain} | 기체 {', '.join(enabled)} | backend={backend} | mode={cfg['mode']} | "
                            f"start {cfg['route']['start']} → goal {cfg['route']['goal']}")]
     description = (Path(get_package_share_directory('crazyflie_description')) / 'urdf/crazyflie_description.urdf').read_text()
     if sim:
@@ -123,6 +142,6 @@ def generate_launch_description():
         DeclareLaunchArgument('mocap_host', default_value='', description='QTM PC IP (비우면 motion_capture.yaml)'),
         DeclareLaunchArgument('fake_wand', default_value='false', description='sim 전용: 가짜 봉'),
         DeclareLaunchArgument('firmware_bindings', default_value='/workspace/crazyflie-firmware/build', description='sim 전용: cffirmware 경로'),
-        DeclareLaunchArgument('rviz', default_value='false'),
+        DeclareLaunchArgument('rviz', default_value='true'),
         OpaqueFunction(function=start),
     ])

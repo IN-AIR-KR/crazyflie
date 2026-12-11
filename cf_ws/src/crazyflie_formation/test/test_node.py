@@ -6,6 +6,7 @@ rclpy와 motion_capture_tracking_interfaces가 있어야 한다(컨테이너 또
 
 import json
 import math
+from pathlib import Path
 import types
 
 import numpy as np
@@ -15,11 +16,12 @@ rclpy = pytest.importorskip('rclpy')
 mocap_msgs = pytest.importorskip('motion_capture_tracking_interfaces.msg')
 
 from std_msgs.msg import String  # noqa: E402
+from std_srvs.srv import Trigger  # noqa: E402
 
 from crazyflie_formation import settings  # noqa: E402
 from crazyflie_formation.node import FormationNode  # noqa: E402
 
-NAMES = ('cf1', 'cf2', 'cf3', 'cf4')
+NAMES = ('cf1', 'cf2', 'cf3', 'cf5')
 
 
 class FakeCrazyflie:
@@ -30,6 +32,7 @@ class FakeCrazyflie:
         self.pos, self.vel = np.array(position, dtype=float), np.zeros(3)
         self.target, self.setpoint = None, None      # 고수준 목표 / 저수준 setpoint
         self.armed, self.calls = False, []
+        self.yaw = self.command_yaw = 0.0
 
     def arm(self, arm=True):
         self.armed = arm
@@ -49,6 +52,7 @@ class FakeCrazyflie:
     def cmdFullState(self, pos, vel, acc, yaw, omega):
         assert all(isinstance(v, float) and math.isfinite(v) for v in (*pos, *vel, *acc, yaw))
         self.setpoint = (np.array(pos), np.array(vel), np.array(acc))
+        self.command_yaw = yaw
 
     def step(self, dt):
         if not self.armed or (self.setpoint is None and self.target is None):
@@ -67,7 +71,7 @@ class FakeCrazyflie:
 
 
 class Harness:
-    def __init__(self, overrides=None, wand=None):
+    def __init__(self, overrides=None, wand=None, hardware=False):
         if not rclpy.ok():
             rclpy.init()
         self.ros = rclpy.create_node('formation_test')
@@ -79,7 +83,7 @@ class Harness:
         self.wand = wand                      # t(초) → 위치 또는 None
         self.lost = set()                     # 모캡이 놓친 기체
         cfg = settings.load(None, overrides)
-        self.node = FormationNode(types.SimpleNamespace(allcfs=self.ros), cfg)
+        self.node = FormationNode(types.SimpleNamespace(allcfs=self.ros), cfg, hardware=hardware)
         self.node.now = lambda: self.t
         self.min_pair, self.min_wand = math.inf, math.inf
         self.phases = [self.node.phase]
@@ -105,7 +109,9 @@ class Harness:
                     pose = mocap_msgs.NamedPose()
                     pose.name = name
                     pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = (float(v) for v in p)
-                    pose.pose.orientation.w = 1.0
+                    yaw = self.cfs[NAMES.index(name)].yaw if name in NAMES else 0.0
+                    pose.pose.orientation.z = math.sin(yaw / 2)
+                    pose.pose.orientation.w = math.cos(yaw / 2)
                     message.poses.append(pose)
                 nan = mocap_msgs.NamedPose()   # QTM은 놓친 rigid body를 NaN으로 보낸다
                 nan.name = 'wand2'
@@ -139,6 +145,47 @@ def harness():
         item.close()
 
 
+@pytest.mark.parametrize('mission', [False, True])
+def test_real_prearm_status_logged_once_per_robot(harness, monkeypatch, mission):
+    from crazyflie_interfaces.msg import Status
+    from crazyflie_py.crazyflie import Crazyflie
+    from unittest.mock import Mock
+
+    h = harness(hardware=True, overrides={'flight': {'auto_land': True}})
+    h.run(1.0)
+    records = []
+    def capture(message):
+        if message.startswith('이륙 전 상태'):
+            assert all(not cf.calls for cf in h.cfs)
+            records.append(message)
+
+    h.node.log = Mock()
+    h.node.log.info.side_effect = h.node.log.warning.side_effect = capture
+    for cf in h.cfs:
+        cf.status = {}
+        monkeypatch.setattr(cf, 'get_status', types.MethodType(Crazyflie.get_status, cf), raising=False)
+    for cf, voltage, pm, flags, timestamp in [
+            (h.cfs[0], 4.05, Status.PM_STATE_BATTERY, Status.SUPERVISOR_INFO_CAN_BE_ARMED, 100),
+            (h.cfs[1], 3.25, Status.PM_STATE_LOW_POWER, Status.SUPERVISOR_INFO_IS_LOCKED, 100),
+            (h.cfs[2], 3.80, Status.PM_STATE_BATTERY, Status.SUPERVISOR_INFO_IS_ARMED, 95)]:
+        msg = Status(battery_voltage=voltage, pm_state=pm, supervisor_info=flags)
+        msg.header.stamp.sec = timestamp
+        Crazyflie.status_topic_callback(cf, msg)
+    if mission:
+        assert h.node._start_mission(Trigger.Request(), Trigger.Response()).success
+    else:
+        h.send('start')
+    h.run(0.1)
+    assert len(records) == 4
+    assert '[cf1] battery_voltage=4.050 V pm_state=0(BATTERY)' in records[0]
+    assert 'locked=False can_arm=True armed=False' in records[0]
+    assert '[cf2] battery_voltage=3.250 V pm_state=3(LOW_POWER)' in records[1]
+    assert 'locked=True can_arm=False armed=False' in records[1]
+    assert '[cf3] 최신 상태 확인 불가' in records[2] and 'armed=True' in records[2]
+    assert '[cf5] /cf5/status 미수신' in records[3]
+    assert all(cf.calls == ['arm', 'takeoff'] for cf in h.cfs)
+
+
 def test_mission_with_wand(harness):
     # 편대가 골로 가는 도중(약 12~19초) 봉이 경로를 가로지른다.
     def wand(t):
@@ -163,17 +210,81 @@ def test_mission_with_wand(harness):
     assert h.emergencies == 0
 
 
-def test_hover_mode_waits_and_back(harness):
-    h = harness(overrides={'mode': 'hover'})
+def test_hover_keeps_measured_layout_and_yaw(harness):
+    h = harness(overrides={'mode': 'hover', 'flight': {'auto_land': True}})
+    h.cfs[0].yaw = 0.6
     h.send('start')
-    assert h.run(15.0, lambda: h.node.stage == 'READY')
-    h.run(6.0)
-    assert h.node.stage == 'READY' and h.node.planner.destination == 'start'   # hover는 스스로 출발하지 않는다
+    assert h.run(10, lambda: h.node.stage == 'HOVERING')
+    anchors = {n: p.copy() for n, p in h.node.planner.slots().items()}
+    for cf in h.cfs:
+        np.testing.assert_allclose(anchors[cf.prefix[1:]][:2], cf.pos[:2])
+    h.cfs[0].yaw = 0.9
+    h.cfs[1].pos[0] += 0.14
     h.send('go')
-    assert h.run(30.0, lambda: h.node.stage == 'ARRIVED') and h.node.planner.destination == 'goal'
-    h.send('back')
-    assert h.run(30.0, lambda: h.node.stage == 'ARRIVED') and h.node.planner.destination == 'start'
-    assert h.min_pair > 0.36, h.min_pair
+    h.run(6)
+    assert h.node.stage == 'HOVERING' and h.node.planner.destination == 'hover'
+    assert h.cfs[0].command_yaw == pytest.approx(0.6)
+    for n, p in h.node.planner.slots().items():
+        np.testing.assert_allclose(p, anchors[n])
+
+
+def test_unstable_hover_restarts_gate_without_recapturing(harness):
+    h = harness()
+    h.send('start')
+    assert h.run(10, lambda: h.node.stage == 'HOVERING')
+    h.run(0.8)
+    cf = h.cfs[0]
+    target = h.node.planner.slots()['cf1'].copy()
+    cf.pos[0] += 0.16
+    h.run(0.06)
+    cf.pos[:] = target
+    cf.vel[:] = 0.0
+    h.run(0.90)
+    assert h.node.stage == 'HOVERING'
+    np.testing.assert_allclose(h.node.planner.slots()['cf1'], target)
+    assert h.run(2, lambda: h.node.stage == 'FORMING')
+
+
+def test_configured_mission_lands_after_one_start(harness):
+    cfg = settings.load(Path(__file__).resolve().parents[1] / 'config' / 'formation.yaml')
+    h = harness(overrides=cfg)
+    def request_mission():
+        return h.node._start_mission(Trigger.Request(), Trigger.Response())
+
+    assert not request_mission().success  # 첫 위치 수신 전
+    h.run(1.0)
+    assert h.node.phase == 'IDLE' and all(not cf.calls for cf in h.cfs)
+    assert request_mission().success
+    assert not request_mission().success  # 같은 틱의 중복 요청
+    assert h.run(10, lambda: h.node.stage == 'HOVERING')
+    captured = {n: t.position[:2].copy() for n, t in h.node.tracks.items()}
+    h.run(0.02)
+    for cf in h.cfs:
+        np.testing.assert_allclose(cf.setpoint[0][:2], captured[cf.prefix[1:]], atol=1e-9)
+    assert h.run(4, lambda: h.node.stage == 'FORMING')
+    vmax = np.array([cfg['limits']['speed']] * 2 + [cfg['limits']['vertical_speed']])
+    amax = np.array([cfg['limits']['acceleration']] * 2 + [cfg['limits']['vertical_acceleration']])
+    for _ in range(10):
+        previous = [cf.setpoint for cf in h.cfs]
+        h.run(0.02)
+        for cf, (p0, v0, _) in zip(h.cfs, previous):
+            p, v, a = cf.setpoint
+            assert np.all(np.abs(p-p0) <= 0.02 * vmax + 1e-5)
+            assert np.all(np.abs(v-v0) <= 0.02 * amax + 1e-5)
+            assert np.all(np.abs(v) <= vmax + 1e-5) and np.all(np.abs(a) <= amax + 1e-5)
+    assert h.run(20.0, lambda: h.node.stage == 'READY')
+    assert not request_mission().success
+    ready = h.t
+    assert h.run(10.0, lambda: h.node.stage == 'TRANSIT')
+    assert h.t - ready >= cfg['flight']['hold_before_go']
+    assert h.run(30.0, lambda: h.node.stage == 'ARRIVED')
+    arrived = h.t
+    assert h.node.planner.destination == 'goal'
+    assert h.run(10.0, lambda: h.node.phase == 'BRAKING')
+    assert h.t - arrived >= cfg['flight']['auto_land_delay']
+    assert h.run(15.0, lambda: h.node.phase == 'IDLE')
+    assert h.phases == ['IDLE', 'TAKEOFF', 'FLYING', 'BRAKING', 'DESCENDING', 'IDLE']
+    assert all(cf.calls == ['arm', 'takeoff', 'disarm'] and cf.pos[2] < 0.1 for cf in h.cfs)
 
 
 def test_start_refused_when_too_close(harness):
@@ -184,11 +295,15 @@ def test_start_refused_when_too_close(harness):
     assert h.node.phase == 'IDLE' and all(not cf.calls for cf in h.cfs)
 
 
-def test_pose_loss_lands_everyone(harness):
+@pytest.mark.parametrize('lost', [{'cf3'}, set(NAMES)])
+def test_pose_loss_lands_everyone(harness, lost):
     h = harness(overrides={'mode': 'hover'})
     h.send('start')
-    assert h.run(15.0, lambda: h.node.stage == 'READY')
-    h.lost.add('cf3')
+    assert h.run(15.0, lambda: h.node.stage == 'HOVERING')
+    h.lost.update(lost)
+    assert h.run(15.0, lambda: h.node.phase == 'LANDING_UNCONFIRMED')
+    assert all(cf.calls[-1] == 'disarm' for cf in h.cfs)
+    h.lost.clear()
     assert h.run(15.0, lambda: h.node.phase == 'IDLE')
     assert 'DESCENDING' in h.phases and all(cf.calls[-1] == 'disarm' for cf in h.cfs)
 
